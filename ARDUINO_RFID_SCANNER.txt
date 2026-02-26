@@ -1,0 +1,98 @@
+#include <SPI.h>
+#include <MFRC522.h>
+#include <LiquidCrystal_I2C.h>
+
+// --- CONFIGURARE PINI ---
+#define SS_PIN 9
+#define RST_PIN 8
+
+#define PIN_LED_VERDE 5   // Aprins cand produsul e gasit
+#define PIN_LED_ROSU  4   // Aprins cand produsul e necunoscut
+
+MFRC522 mfrc522(SS_PIN, RST_PIN); 
+LiquidCrystal_I2C lcd(0x27, 16, 2); 
+
+void setup() {
+  Serial.begin(9600);
+  SPI.begin();
+  mfrc522.PCD_Init();
+  
+  pinMode(PIN_LED_VERDE, OUTPUT);
+  pinMode(PIN_LED_ROSU, OUTPUT);
+  
+  digitalWrite(PIN_LED_VERDE, HIGH);
+  digitalWrite(PIN_LED_ROSU, HIGH);
+  
+  lcd.init();
+  lcd.backlight();
+  lcd.setCursor(0, 0);
+  lcd.print("Sistem Pornit");
+  delay(1000);
+  
+  digitalWrite(PIN_LED_VERDE, LOW);
+  digitalWrite(PIN_LED_ROSU, LOW);
+  
+  lcd.clear();
+  lcd.print("Astept Card...");
+}
+
+void loop() {
+  // 1. Primim comenzi de la Python (PC)
+  if (Serial.available() > 0) {
+    String mesaj = Serial.readStringUntil('\n');
+    parseazaMesaj(mesaj);
+  }
+
+  // 2. Citim cardul RFID
+  if (mfrc522.PICC_IsNewCardPresent() && mfrc522.PICC_ReadCardSerial()) {
+    
+    digitalWrite(PIN_LED_VERDE, LOW);
+    digitalWrite(PIN_LED_ROSU, LOW);
+
+    // Trimitem UID-ul catre Python
+    Serial.print("UID=");
+    for (byte i = 0; i < mfrc522.uid.size; i++) {
+      if(mfrc522.uid.uidByte[i] < 0x10) Serial.print("0");
+      Serial.print(mfrc522.uid.uidByte[i], HEX);
+    }
+    Serial.println();
+    
+    lcd.clear();
+    lcd.print("Verificare...");
+    
+    mfrc522.PICC_HaltA();
+    mfrc522.PCD_StopCrypto1();
+  }
+}
+
+void parseazaMesaj(String input) {
+  int sep1 = input.indexOf('|');
+  int sep2 = input.indexOf('|', sep1 + 1);
+
+  if (sep1 == -1) return;
+
+  String tip = input.substring(0, sep1);
+  String rand1 = input.substring(sep1 + 1, sep2);
+  String rand2 = input.substring(sep2 + 1);
+
+  lcd.clear();
+  
+  if (tip == "FOUND") {
+    digitalWrite(PIN_LED_VERDE, HIGH);
+    digitalWrite(PIN_LED_ROSU, LOW);
+    
+    lcd.setCursor(0, 0);
+    lcd.print(rand1); 
+    lcd.setCursor(0, 1);
+    lcd.print(rand2); 
+  } 
+  else if (tip == "UNKNOWN") {
+    digitalWrite(PIN_LED_VERDE, LOW);
+    digitalWrite(PIN_LED_ROSU, HIGH);
+    
+    lcd.setCursor(0, 0);
+    lcd.print("NEINREGISTRAT");
+    lcd.setCursor(0, 1);
+    lcd.print("Adaugat in XL");
+  }
+}

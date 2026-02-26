@@ -1,0 +1,130 @@
+import serial
+import time
+import xlwings as xw
+import os
+
+# --- CONFIGURARE ---
+SERIAL_PORT = 'COM3'           
+BAUD_RATE = 9600
+EXCEL_FILE = r'C:\RFID_EXCEL\FINAL.xlsm' 
+
+SHEET_DB = "Baza de Date"
+SHEET_LOG = "Cautari"
+SHEET_SEARCH = "Interfata Cautare"
+
+def connect_arduino():
+    try:
+        ser = serial.Serial(SERIAL_PORT, BAUD_RATE, timeout=1)
+        time.sleep(2) 
+        print(f"✅ Conectat la Arduino pe {SERIAL_PORT}")
+        return ser
+    except Exception as e:
+        print(f"❌ EROARE ARDUINO: {e}")
+        return None
+
+def get_or_open_excel():
+    if not os.path.exists(EXCEL_FILE):
+        return None
+    try:
+        return xw.Book(EXCEL_FILE) 
+    except:
+        try:
+            return xw.Book(EXCEL_FILE) 
+        except Exception as e:
+            return None
+
+def main():
+    ser = connect_arduino()
+    if not ser: return
+
+    wb = get_or_open_excel()
+    if not wb: return
+
+    print(f"--- Sistem Pornit (Live Excel Sync) ---")
+    
+    suma_sesiune = 0.0
+
+    try:
+        while True:
+            if ser.in_waiting > 0:
+                try:
+                    line = ser.readline().decode('utf-8', errors='ignore').strip()
+                except:
+                    continue
+
+                if line.startswith("UID="):
+                    uid_scanat = line.split("=")[1].strip()
+                    print(f"\n🔍 Card scanat: {uid_scanat}")
+
+                    try:
+                        wb = xw.Book(EXCEL_FILE)
+                        ws_db = wb.sheets[SHEET_DB]
+                        ws_log = wb.sheets[SHEET_LOG]
+                        
+                        # Scriere in Interfata GUI
+                        try:
+                            wb.sheets[SHEET_SEARCH].range('B4').value = uid_scanat
+                        except Exception as e:
+                            pass
+
+                    except:
+                        print("⚠️ Excel inaccesibil.")
+                        continue
+
+                    last_row_db = ws_db.range('A' + str(ws_db.cells.last_cell.row)).end('up').row
+                    
+                    uids_db = []
+                    if last_row_db >= 2:
+                        raw_uids = ws_db.range(f'A2:A{last_row_db}').value
+                        if not isinstance(raw_uids, list): raw_uids = [raw_uids]
+                        uids_db = [str(x).strip().upper() if x else "" for x in raw_uids]
+
+                    produs_gasit = False
+                    row_index = -1
+
+                    try:
+                        found_idx = uids_db.index(str(uid_scanat).upper())
+                        row_index = found_idx + 2 
+                        produs_gasit = True
+                    except ValueError:
+                        produs_gasit = False
+
+                    timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
+                    msg_arduino = ""
+
+                    if produs_gasit:
+                        nume = ws_db.range(f'B{row_index}').value or "-"
+                        cant = ws_db.range(f'D{row_index}').value or 0
+                        loc = ws_db.range(f'E{row_index}').value or "-"
+                        pret = ws_db.range(f'G{row_index}').value or 0.0
+
+                        try: pret = float(pret)
+                        except: pret = 0.0
+
+                        suma_sesiune += pret
+                        
+                        l1 = f"{nume} - {loc}"
+                        l2 = f"{pret} - {cant}"
+                        
+                        msg_arduino = f"FOUND|{l1}|{l2}\n"
+                        
+                        next_log = ws_log.range('A' + str(ws_log.cells.last_cell.row)).end('up').row + 1
+                        ws_log.range(f'A{next_log}').value = [timestamp, uid_scanat, nume, pret, suma_sesiune]
+
+                    else:
+                        new_row = last_row_db + 1 if last_row_db > 0 else 2
+                        ws_db.range(f'A{new_row}').value = [uid_scanat, "NOU", "GENERIC", 0, "", "", 0]
+                        
+                        next_log = ws_log.range('A' + str(ws_log.cells.last_cell.row)).end('up').row + 1
+                        ws_log.range(f'A{next_log}').value = [timestamp, uid_scanat, "NOU", 0, suma_sesiune]
+                        
+                        msg_arduino = "UNKNOWN|Produs Nou|Salvat in XL\n"
+
+                    ser.write(msg_arduino.encode())
+
+    except KeyboardInterrupt:
+        print("\nOprit.")
+        ser.close()
+
+if __name__ == "__main__":
+    main()
